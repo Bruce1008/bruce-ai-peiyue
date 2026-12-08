@@ -1,5 +1,5 @@
 """听口播：视频 + 口播稿 -> 每句话从第几秒到第几秒，写进 配乐.json 和 时间表.md"""
-import os, re, json, difflib, subprocess
+import os, re, csv, json, difflib, subprocess
 import numpy as np
 from scipy import signal
 import home, media
@@ -169,17 +169,30 @@ def sentences(words, sp, breaks=()):
 
 
 # ---------------------------------------------------------------- 口播稿
+NOTE = re.compile(r'[（(【\[](?:画面|待补|待核|待查|待定|分镜|备注)[^）)】\]]*[）)】\]]')
+
+
 def script_paragraphs(path):
     if not path:
         return []
-    if path.lower().endswith(('.rtf', '.doc', '.docx', '.html')):
+    if path.lower().endswith(('.csv', '.xlsx')):              # 剪辑用的脚本表：只要“口播词”那一列
+        if path.lower().endswith('.csv'):
+            R = list(csv.reader(open(path, encoding='utf-8-sig', errors='ignore')))
+        else:
+            import openpyxl
+            R = [[str(v or '') for v in r] for r in openpyxl.load_workbook(path, data_only=True).worksheets[0].iter_rows(values_only=True)]
+        i = next((i for i, r in enumerate(R) if '口播词' in r), None)
+        if i is None:
+            raise SystemExit(f'{path} 里没有“口播词”这一列')
+        t = '\n'.join(r[R[i].index('口播词')] for r in R[i + 1:] if len(r) > R[i].index('口播词'))
+    elif path.lower().endswith(('.rtf', '.doc', '.docx', '.html')):
         t = subprocess.run(['textutil', '-convert', 'txt', '-stdout', path], capture_output=True, check=True).stdout.decode()
     else:
         t = open(path, encoding='utf-8', errors='ignore').read()
     out = []
     for p in re.split(r'\n+', t):
-        note = re.findall(r'[（(【\[](?:画面|待补|分镜|备注)[^）)】\]]*[）)】\]]', p)
-        p = re.sub(r'[（(【\[](?:画面|待补|分镜|备注)[^）)】\]]*[）)】\]]', '', p).strip()
+        note = NOTE.findall(p)
+        p = NOTE.sub('', p).strip()
         if p:
             out.append(dict(text=p, notes=note))
         elif note and out:

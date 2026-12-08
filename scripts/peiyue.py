@@ -2,11 +2,13 @@
 
   python3 peiyue.py doctor                                    这台电脑还缺什么
   python3 peiyue.py listen 视频 --work 工程 --script 口播稿   听口播，出时间表（--srt 字幕 就不用听写；--cuts 分镜时间线；--clean 没修过的原始口播）
+  python3 peiyue.py table 工程 --draft 分段.txt               出脚本表（Excel），给用户改每段的情绪；还没口播就加 --script 口播稿
+  python3 peiyue.py table 工程                                读用户改完的脚本表；用户嘴上说要改，用 --set 3 情绪=压抑 音乐=不放
   python3 peiyue.py tempo 起 止 [中间要卡的秒...] --bpm 120   找一个速度，让重拍落在这些时间点上
   python3 peiyue.py render 工程 --range 23 35                 出一段试听
   python3 peiyue.py render 工程                               出整条
   python3 peiyue.py beats 工程 [--fps 30]                     出卡点表，给做动效的人用
-  python3 peiyue.py own 工程 --bgm 音乐.mp3 --cuts 0:3 23.4:5 自带音乐：在这些时间点换段，冒号后面是强度 1–5
+  python3 peiyue.py own 工程 --bgm 音乐.mp3                   自带音乐：照脚本表换段；自己定就加 --cuts 0:3 23.4:0 41.2:5（秒:强度 1–5，0 是不放）
   python3 peiyue.py try 谱.txt --out 声音.wav                 只听一份谱，不配口播；不写谱，就把乐器挨个响一遍（试音）
 """
 import sys, os, json, glob, argparse, subprocess, shutil
@@ -24,7 +26,7 @@ def doctor():
         print(f'{"✓" if good else "✗"} {name}' + ('' if good else f'  -> {fix}'))
 
     row(sys.version_info >= (3, 9), f'Python {sys.version.split()[0]}', '要 3.9 以上')
-    for m in ('numpy', 'scipy', 'pyloudnorm'):
+    for m in ('numpy', 'scipy', 'pyloudnorm', 'openpyxl'):
         try:
             __import__(m)
             row(True, m, '')
@@ -161,7 +163,7 @@ def export(work, d, M, secs, rng, warn, title):
 
 def render(a):
     import numpy as np
-    import play, mix, fx, alike
+    import play, mix, fx, alike, table
     d = open_work(a.work, a.force)
     dur = d['duration']
     P = play.load(f'{a.work}/谱', dur)
@@ -180,7 +182,7 @@ def render(a):
     named = [(S.get('标题', S['文件']).split('：')[0], T) for S, T in Q]
     same = alike.check(named, d['video'])
     print('查重：' + (f'{len(same)} 条要改，见下面' if same else '没有太像的'))
-    warn += same
+    warn += same + table.check(a.work, [S for S, _ in Q], d['sentences'], rng)
     v = mix.voice(d['video'], dur, d['clean'])
     bus, sfx, w = build(d, Q, len(v))
     secs = [dict(name=S.get('标题', S['文件']), start=S['从'], end=S['到'], first=S['第一拍'], power=S['强度']) for S, _ in Q]
@@ -191,15 +193,19 @@ def render(a):
 
 def own_music(a):
     import numpy as np
-    import own, mix
+    import own, mix, table
     d = open_work(a.work, a.force)
-    segs = sorted((dict(start=float(x.split(':')[0]), power=float((x.split(':') + ['3'])[1])) for x in a.cuts), key=lambda s: s['start'])
+    cuts = a.cuts or table.cuts(a.work, d['sentences']) or ['0:3']
+    segs = sorted((dict(start=float(x.split(':')[0]), power=float((x.split(':') + ['3'])[1])) for x in cuts), key=lambda s: s['start'])
     segs[0]['start'] = 0.0
+    if not any(s['power'] > 0 for s in segs):
+        raise SystemExit('脚本表里每一段都写着不放音乐')
+    print('换段（秒:强度，0 是不放）：' + ' '.join(cuts))
     x, bpm, jumps = own.arrange(a.bgm, segs, d['duration'], a.use, a.bpm, a.downbeat)
     v = mix.voice(d['video'], d['duration'], d['clean'])
     x = mix.fit(x, len(v))
     print(f'音乐速度 {bpm:.1f}；接缝（视频第几秒 -> 音乐第几秒）：' + '、'.join(f'{t:.1f}->{q:.1f}' for t, q in jumps))
-    secs = [dict(name=f'第 {i + 1} 段', start=s['start'], end=e, first=s['start'], power=s['power']) for i, (s, e) in enumerate(zip(segs, [s['start'] for s in segs[1:]] + [d['duration']]))]
+    secs = [dict(name=f'第 {i + 1} 段', start=s['start'], end=e, first=s['start'], power=s['power']) for i, (s, e) in enumerate(zip(segs, [s['start'] for s in segs[1:]] + [d['duration']])) if s['power'] > 0]
     export(a.work, d, mix.mix(x, np.zeros_like(x), secs, d['speech'], v, a.music), secs, a.range, [], os.path.basename(d['video']))
 
 
@@ -292,9 +298,10 @@ def main():
     r, o = sub.add_parser('render'), sub.add_parser('own')
     for p in (r, o):
         p.add_argument('work'); p.add_argument('--range', nargs=2, type=float, help='只出这几秒，试听用'); p.add_argument('--music', type=float, default=0, help='音乐整体大几 dB（负数是小）'); p.add_argument('--force', action='store_true')
-    o.add_argument('--bgm', required=True); o.add_argument('--cuts', nargs='+', default=['0:3']); o.add_argument('--use', nargs=2, type=float, help='只用音乐的第几秒到第几秒')
+    o.add_argument('--bgm', required=True); o.add_argument('--cuts', nargs='+', help='秒:强度，0 是不放；不写就照脚本表'); o.add_argument('--use', nargs=2, type=float, help='只用音乐的第几秒到第几秒')
     o.add_argument('--bpm', type=float); o.add_argument('--downbeat', type=float, help='任意一个小节头在音乐的第几秒，和 --bpm 一起给就不自动识别')
     p = sub.add_parser('beats'); p.add_argument('work'); p.add_argument('--fps', type=float, default=30)
+    p = sub.add_parser('table'); p.add_argument('work'); p.add_argument('--draft'); p.add_argument('--script'); p.add_argument('--redo', action='store_true'); p.add_argument('--set', nargs='+')
     p = sub.add_parser('try'); p.add_argument('score', nargs='?'); p.add_argument('--out', required=True); p.add_argument('--seconds', type=float)
     a = ap.parse_args()
     if a.cmd == 'doctor':
@@ -304,16 +311,19 @@ def main():
             raise SystemExit('至少给两个时间点：起、止')
         tempo(a.points, a.bpm, a.spread)
     else:
-        for f in (getattr(a, k, None) for k in ('video', 'script', 'srt', 'cuts', 'bgm', 'score')):
+        for f in (getattr(a, k, None) for k in ('video', 'script', 'srt', 'cuts', 'bgm', 'score', 'draft')):
             if isinstance(f, str) and not os.path.isfile(f):
                 raise SystemExit(f'找不到文件：{f}')
         try:
-            import numpy, scipy, pyloudnorm  # noqa
+            import numpy, scipy, pyloudnorm, openpyxl  # noqa
         except ImportError as e:
             raise SystemExit(f'缺 {e.name}：先跑 python3 scripts/setup.py')
         if a.cmd == 'listen':
             import listen
             listen.listen(a.video, a.work, a.script, a.srt, a.cuts, a.clean, a.lang)
+        elif a.cmd == 'table':
+            import table
+            table.main(a)
         else:
             {'render': render, 'own': own_music, 'beats': beats, 'try': try_score}[a.cmd](a)
 

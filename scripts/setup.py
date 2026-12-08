@@ -9,7 +9,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import home
 
 os.makedirs(home.DATA, exist_ok=True)
-miss = [m for m in ('numpy', 'scipy', 'pyloudnorm') if importlib.util.find_spec(m) is None]
+miss = [m for m in ('numpy', 'scipy', 'pyloudnorm', 'openpyxl') if importlib.util.find_spec(m) is None]
 if miss:
     print('装 Python 库：' + ' '.join(miss), flush=True)
     cmd = [sys.executable, '-m', 'pip', 'install', '--quiet', '--disable-pip-version-check', '--target', home.PYLIB, *miss]

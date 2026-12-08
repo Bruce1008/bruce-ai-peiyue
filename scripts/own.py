@@ -40,7 +40,7 @@ def beats(x):
 
 
 def arrange(path, segs, end, use=None, bpm=None, downbeat=None):
-    """segs：[{start, power}]。use=(起, 止)：只用音乐里的这一段（有刺耳的、不想用的部分就避开）"""
+    """segs：[{start, power}]，power 0 是不放。use=(起, 止)：只用音乐里的这一段（有刺耳的、不想用的部分就避开）"""
     x = media.decode(path, SR, 2)
     if use:
         x = x[int(use[0] * SR):int(use[1] * SR)]
@@ -75,6 +75,12 @@ def arrange(path, segs, end, use=None, bpm=None, downbeat=None):
 
     for i, g in enumerate(segs):
         t, t1 = g['start'] if i else 0.0, segs[i + 1]['start'] if i + 1 < len(segs) else end
+        if g['power'] <= 0:                                            # 这段不放：前面 0.8 秒淡完
+            k, w = int(t * SR) + xf, min(int(t * SR) + xf, int(.8 * SR))
+            y = out[k - w:k]
+            y *= np.cos(np.linspace(0, np.pi / 2, len(y)))[:, None]
+            pos = None
+            continue
         while t < t1 - .05:
             need = t1 - t
             c = [(abs(rank(q) - (g['power'] - 1) / 4) * 1.5 + (0 if pos is not None and 0 <= q - pos < 240 / bpm + .01 else .6)
